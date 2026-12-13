@@ -1,0 +1,39 @@
+@import "tailwindcss";
+
+@layer base {
+  body {
+    font-family: "Inter", system-ui, -apple-system, sans-serif;
+    background-color: #f8f7f4;
+    color: #18181b;
+  }
+
+  h1,
+  h2,
+  h3,
+  h4 {
+    font-family: "Plus Jakarta Sans", "Inter", system-ui, sans-serif;
+  }
+}
+
+.hero-surface {
+  background:
+    radial-gradient(ellipse 65% 60% at 88% 15%, rgba(225, 29, 72, 0.22), transparent 60%),
+    radial-gradient(ellipse 50% 50% at 10% 90%, rgba(217, 119, 6, 0.1), transparent 55%),
+    linear-gradient(160deg, #121215 0%, #1b1b20 55%, #141418 100%);
+}
+
+.card-header-conference {
+  background: linear-gradient(135deg, #18181b 0%, #27272a 100%);
+}
+
+.card-header-concert {
+  background: linear-gradient(135deg, #1b1318 0%, #311524 100%);
+}
+
+.card-header-sports {
+  background: linear-gradient(135deg, #131c18 0%, #1b2e25 100%);
+}
+
+.card-header-theatre {
+  background: linear-gradient(135deg, #1d1814 0%, #31251b 100%);
+}
