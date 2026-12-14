@@ -220,9 +220,11 @@ const App = () => {
       setBookings((prev) =>
         prev.map((b) => (b.id === result.booking.id ? result.booking : b))
       );
-      setEvents((prev) =>
-        prev.map((evt) => (evt.id === result.event.id ? result.event : evt))
-      );
+      if (result.event) {
+        setEvents((prev) =>
+          prev.map((evt) => (evt.id === result.event.id ? result.event : evt))
+        );
+      }
       showToast("Booking cancelled and seats restored.");
     } catch (err) {
       showToast(err.message || "Could not cancel booking.", "error");
@@ -316,6 +318,7 @@ const App = () => {
           </div>
         ) : currentPage === "login" || currentPage === "register" ? (
           <AuthView
+            key={currentPage}
             mode={currentPage}
             onSwitchMode={(nextMode) => navigateTo(nextMode)}
             onLogin={handleLogin}
@@ -343,6 +346,7 @@ const App = () => {
             onDeleteEvent={handleDeleteEvent}
             onAddSeats={handleAddSeats}
             onOpenLogin={() => navigateTo("login")}
+            onBackHome={() => navigateTo("events")}
           />
         ) : (
           <EventsDashboard

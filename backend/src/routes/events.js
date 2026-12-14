@@ -7,8 +7,12 @@ const {
   escapeRegex,
 } = require("../utils/http");
 
+const ALLOWED_CATEGORIES = ["conference", "concert", "sports", "theatre"];
+const SAFE_ACCENT_PATTERN = /^[a-z0-9\s-]{1,64}$/i;
+const MAX_SEATS_LIMIT = 1_000_000;
+
 function normalizeCode(code) {
-  return String(code || "").trim().toUpperCase();
+  return typeof code === "string" ? code.trim().toUpperCase() : "";
 }
 
 function canManageEvent(user, event) {
@@ -18,7 +22,9 @@ function canManageEvent(user, event) {
   const orgId = event.organizerId?._id
     ? event.organizerId._id.toString()
     : event.organizerId?.toString();
-  if (orgId && orgId === user._id.toString()) return true;
+  if (orgId) {
+    return orgId === user._id.toString();
+  }
 
   const orgName = String(
     event.organizerName || event.organizer?.name || ""
@@ -28,14 +34,18 @@ function canManageEvent(user, event) {
   );
 }
 
-function buildOrganizerFilter(user, organizerNameParam = "") {
+function buildOrganizerFilter(user, organizerNameParam = "", { mineOnly = false } = {}) {
   const targetName = String(organizerNameParam || user?.name || "").trim();
+  if (!mineOnly && organizerNameParam) {
+    return { organizerName: new RegExp(`^${escapeRegex(organizerNameParam.trim())}$`, "i") };
+  }
   const conditions = [];
-  if (user?._id && !organizerNameParam) {
+  if (user?._id) {
     conditions.push({ organizerId: user._id });
   }
   if (targetName) {
     conditions.push({
+      organizerId: null,
       organizerName: new RegExp(`^${escapeRegex(targetName)}$`, "i"),
     });
   }
@@ -45,25 +55,40 @@ function buildOrganizerFilter(user, organizerNameParam = "") {
 
 function validateEventPayload(body, { isUpdate = false, existingEvent = null } = {}) {
   const eventCode = normalizeCode(body.eventCode);
-  const name = String(body.name || "").trim();
-  const venue = String(body.venue || "").trim();
-  const category = String(body.category || "").trim().toLowerCase();
+  const name = typeof body.name === "string" ? body.name.trim() : "";
+  const venue = typeof body.venue === "string" ? body.venue.trim() : "";
+  const category =
+    typeof body.category === "string" ? body.category.trim().toLowerCase() : "";
   const ticketPrice = Number(body.ticketPrice);
   const seatsAvailable = Number(body.seatsAvailable);
 
-  if (!eventCode) return { error: "eventCode is required." };
-  if (!name) return { error: "name is required." };
-  if (!venue) return { error: "venue is required." };
-  if (!category) return { error: "category is required." };
+  if (!eventCode || eventCode.length > 32) {
+    return { error: "eventCode is required (max 32 characters)." };
+  }
+  if (!name || name.length > 160) {
+    return { error: "name is required (max 160 characters)." };
+  }
+  if (!venue || venue.length > 200) {
+    return { error: "venue is required (max 200 characters)." };
+  }
+  if (!ALLOWED_CATEGORIES.includes(category)) {
+    return {
+      error: `category must be one of: ${ALLOWED_CATEGORIES.join(", ")}.`,
+    };
+  }
 
   const parsedDate = new Date(body.dateTime);
   if (!body.dateTime || Number.isNaN(parsedDate.getTime())) {
     return { error: "A valid ISO dateTime is required." };
   }
-  if (Number.isNaN(ticketPrice) || ticketPrice < 0) {
-    return { error: "ticketPrice must be a non-negative number." };
+  if (!Number.isFinite(ticketPrice) || ticketPrice < 0 || ticketPrice > 1_000_000) {
+    return { error: "ticketPrice must be a valid non-negative number." };
   }
-  if (!Number.isInteger(seatsAvailable) || seatsAvailable < 0) {
+  if (
+    !Number.isInteger(seatsAvailable) ||
+    seatsAvailable < 0 ||
+    seatsAvailable > MAX_SEATS_LIMIT
+  ) {
     return { error: "seatsAvailable must be a whole number of 0 or greater." };
   }
 
@@ -71,13 +96,27 @@ function validateEventPayload(body, { isUpdate = false, existingEvent = null } =
     body.totalSeats !== undefined ? Number(body.totalSeats) : undefined;
   let totalSeats = seatsAvailable;
   if (totalSeatsInput !== undefined) {
-    if (!Number.isInteger(totalSeatsInput) || totalSeatsInput < seatsAvailable) {
+    if (
+      !Number.isInteger(totalSeatsInput) ||
+      totalSeatsInput < seatsAvailable ||
+      totalSeatsInput > MAX_SEATS_LIMIT
+    ) {
       return { error: "totalSeats must be a whole number >= seatsAvailable." };
     }
     totalSeats = totalSeatsInput;
   } else if (isUpdate && existingEvent) {
     totalSeats = Math.max(existingEvent.totalSeats || 0, seatsAvailable);
   }
+
+  const rawDescription = body.description ?? existingEvent?.description ?? "";
+  const description =
+    typeof rawDescription === "string" ? rawDescription.trim().slice(0, 2000) : "";
+
+  const rawAccent = body.accent || existingEvent?.accent || "bg-black";
+  const accent =
+    typeof rawAccent === "string" && SAFE_ACCENT_PATTERN.test(rawAccent.trim())
+      ? rawAccent.trim()
+      : "bg-black";
 
   return {
     value: {
@@ -89,12 +128,8 @@ function validateEventPayload(body, { isUpdate = false, existingEvent = null } =
       ticketPrice,
       seatsAvailable,
       totalSeats,
-      description: String(
-        body.description ?? existingEvent?.description ?? ""
-      ).trim(),
-      accent: String(
-        body.accent || existingEvent?.accent || "bg-black"
-      ).trim(),
+      description,
+      accent,
     },
   };
 }
@@ -108,9 +143,9 @@ async function handleEventRoute(
   requireRole
 ) {
   if (req.method === "GET" && pathname === "/api/events/search") {
-    const q = (url.searchParams.get("q") || "").trim();
-    const name = (url.searchParams.get("name") || "").trim();
-    const venue = (url.searchParams.get("venue") || "").trim();
+    const q = (url.searchParams.get("q") || "").trim().slice(0, 100);
+    const name = (url.searchParams.get("name") || "").trim().slice(0, 100);
+    const venue = (url.searchParams.get("venue") || "").trim().slice(0, 100);
     const category = (url.searchParams.get("category") || "").trim().toLowerCase();
     const startDateParam =
       url.searchParams.get("startDate") || url.searchParams.get("from");
@@ -122,7 +157,9 @@ async function handleEventRoute(
     const mineOnly = url.searchParams.get("mine") === "true";
     const organizerNameParam = (
       url.searchParams.get("organizerName") || ""
-    ).trim();
+    )
+      .trim()
+      .slice(0, 100);
 
     const startDate = startDateParam ? new Date(startDateParam) : null;
     const endDate = endDateParam ? new Date(endDateParam) : null;
@@ -139,11 +176,11 @@ async function handleEventRoute(
       sendJson(res, 400, { message: "Invalid endDate query parameter." });
       return true;
     }
-    if (minPrice !== null && Number.isNaN(minPrice)) {
+    if (minPrice !== null && (!Number.isFinite(minPrice) || minPrice < 0)) {
       sendJson(res, 400, { message: "Invalid minPrice query parameter." });
       return true;
     }
-    if (maxPrice !== null && Number.isNaN(maxPrice)) {
+    if (maxPrice !== null && (!Number.isFinite(maxPrice) || maxPrice < 0)) {
       sendJson(res, 400, { message: "Invalid maxPrice query parameter." });
       return true;
     }
@@ -181,7 +218,9 @@ async function handleEventRoute(
     }
 
     if (mineOnly || organizerNameParam) {
-      const orgFilter = buildOrganizerFilter(currentUser, organizerNameParam);
+      const orgFilter = buildOrganizerFilter(currentUser, organizerNameParam, {
+        mineOnly,
+      });
       if (orgFilter.$or && queryFilter.$or) {
         queryFilter.$and = [{ $or: queryFilter.$or }, orgFilter];
         delete queryFilter.$or;
@@ -191,7 +230,7 @@ async function handleEventRoute(
     }
 
     const events = await Event.find(queryFilter)
-      .populate("organizerId", "name email role")
+      .populate("organizerId", "name role")
       .sort({ dateTime: 1 });
     sendJson(res, 200, { events: events.map((e) => e.toJSON()) });
     return true;
@@ -207,11 +246,11 @@ async function handleEventRoute(
     const filter = {
       ...(includePast ? {} : { dateTime: { $gt: new Date() } }),
       ...(mineOnly || organizerNameParam
-        ? buildOrganizerFilter(currentUser, organizerNameParam)
+        ? buildOrganizerFilter(currentUser, organizerNameParam, { mineOnly })
         : {}),
     };
     const events = await Event.find(filter)
-      .populate("organizerId", "name email role")
+      .populate("organizerId", "name role")
       .sort({ dateTime: 1 });
     sendJson(res, 200, { events: events.map((e) => e.toJSON()) });
     return true;
@@ -239,7 +278,7 @@ async function handleEventRoute(
       organizerId: currentUser._id,
       organizerName: currentUser.name,
     });
-    await created.populate("organizerId", "name email role");
+    await created.populate("organizerId", "name role");
     sendJson(res, 201, { event: created.toJSON() });
     return true;
   }
@@ -263,10 +302,15 @@ async function handleEventRoute(
     }
 
     const body = await readJsonBody(req);
-    const validated = validateEventPayload(
-      { ...existing.toJSON(), ...body },
-      { isUpdate: true, existingEvent: existing.toJSON() }
-    );
+    const existingJson = existing.toJSON();
+    const mergedPayload = { ...existingJson, ...body };
+    if (body.totalSeats === undefined) {
+      delete mergedPayload.totalSeats;
+    }
+    const validated = validateEventPayload(mergedPayload, {
+      isUpdate: true,
+      existingEvent: existingJson,
+    });
     if (validated.error) {
       sendJson(res, 400, { message: validated.error });
       return true;
@@ -287,7 +331,7 @@ async function handleEventRoute(
       eventId,
       { $set: validated.value },
       { returnDocument: "after", runValidators: true }
-    ).populate("organizerId", "name email role");
+    ).populate("organizerId", "name role");
 
     sendJson(res, 200, { event: updated.toJSON() });
     return true;
@@ -338,9 +382,14 @@ async function handleEventRoute(
     }
 
     const { seats } = await readJsonBody(req);
-    if (typeof seats !== "number" || !Number.isInteger(seats) || seats < 1) {
+    if (
+      typeof seats !== "number" ||
+      !Number.isInteger(seats) ||
+      seats < 1 ||
+      seats > 100_000
+    ) {
       sendJson(res, 400, {
-        message: "seats must be a whole number of at least 1.",
+        message: "seats must be a whole number between 1 and 100000.",
       });
       return true;
     }
@@ -349,7 +398,7 @@ async function handleEventRoute(
       eventId,
       { $inc: { seatsAvailable: seats, totalSeats: seats } },
       { returnDocument: "after" }
-    ).populate("organizerId", "name email role");
+    ).populate("organizerId", "name role");
 
     sendJson(res, 200, { event: updated.toJSON() });
     return true;
@@ -363,7 +412,7 @@ async function handleEventRoute(
 
     const existing = await Event.findById(eventId).populate(
       "organizerId",
-      "name email role"
+      "name role"
     );
     if (!existing) {
       sendJson(res, 404, { message: "Event not found." });

@@ -2,7 +2,13 @@ const { describe, it, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const mongoose = require("mongoose");
 const { createApp } = require("../src/app");
-const { connectDb, disconnectDb, seedDatabase } = require("../src/db");
+const { resolveJwtSecret } = require("../src/auth");
+const {
+  connectDb,
+  disconnectDb,
+  resolveMongoUri,
+  seedDatabase,
+} = require("../src/db");
 
 describe("EventHub Node.js REST API (MongoDB, Customer/Organizer/Admin)", () => {
   let server;
@@ -489,5 +495,184 @@ describe("EventHub Node.js REST API (MongoDB, Customer/Organizer/Admin)", () => 
       { token: customerToken }
     );
     assert.equal(cancelStarted.status, 400);
+  });
+
+  it("isolates same-name organizers, expands totalSeats on update, and rejects non-object JSON bodies", async () => {
+    const futureDate = new Date(Date.now() + 96 * 60 * 60 * 1000).toISOString();
+
+    const sameNameOrg = await request("POST", "/api/auth/register", {
+      body: {
+        name: "Sam Organizer",
+        email: "sam.impersonator@example.com",
+        password: "orgpassword",
+        role: "organizer",
+      },
+    });
+    assert.equal(sameNameOrg.status, 201);
+    const sameNameToken = sameNameOrg.data.token;
+
+    const created = await request("POST", "/api/events", {
+      token: organizerToken,
+      body: {
+        eventCode: "ISO-101",
+        name: "Original Organizer Event",
+        venue: "Studio 1",
+        category: "conference",
+        dateTime: futureDate,
+        ticketPrice: 30,
+        seatsAvailable: 20,
+        totalSeats: 50,
+      },
+    });
+    assert.equal(created.status, 201);
+    const evtId = created.data.event.id;
+
+    // Increasing seatsAvailable past existing totalSeats without explicitly sending totalSeats must succeed
+    const expanded = await request("PUT", `/api/events/${evtId}`, {
+      token: organizerToken,
+      body: { seatsAvailable: 80 },
+    });
+    assert.equal(expanded.status, 200);
+    assert.equal(expanded.data.event.seatsAvailable, 80);
+    assert.equal(expanded.data.event.totalSeats, 80);
+
+    // Same display name must not grant ownership or access to another organizer's events
+    const sameNameMine = await request(
+      "GET",
+      `/api/events?mine=true&includePast=true&organizerName=${encodeURIComponent("Sam Organizer")}`,
+      { token: sameNameToken }
+    );
+    assert.equal(sameNameMine.status, 200);
+    assert.ok(!sameNameMine.data.events.some((e) => e.id === evtId));
+
+    const sameNameEdit = await request("PUT", `/api/events/${evtId}`, {
+      token: sameNameToken,
+      body: { name: "Hijacked" },
+    });
+    assert.equal(sameNameEdit.status, 403);
+
+    const sameNameBookings = await request(
+      "GET",
+      `/api/events/${evtId}/bookings`,
+      { token: sameNameToken }
+    );
+    assert.equal(sameNameBookings.status, 403);
+
+    // Non-object JSON payloads must fail with 400 instead of 500
+    const nullLogin = await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "null",
+    });
+    assert.equal(nullLogin.status, 400);
+
+    const arrayBook = await fetch(`${baseUrl}/api/events/${evtId}/book`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${customerToken}`,
+      },
+      body: "[]",
+    });
+    assert.equal(arrayBook.status, 400);
+  });
+
+  it("enforces security headers, strict CORS, organizer privacy, rate limits, and production JWT checks", async () => {
+    // Security headers and organizer email omission
+    const eventsRes = await fetch(`${baseUrl}/api/events`, {
+      headers: { Authorization: `Bearer ${customerToken}` },
+    });
+    assert.equal(eventsRes.status, 200);
+    assert.equal(eventsRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(eventsRes.headers.get("x-frame-options"), "DENY");
+    assert.equal(eventsRes.headers.get("cache-control"), "no-store");
+    assert.equal(eventsRes.headers.get("access-control-allow-origin"), null);
+
+    const eventsJson = await eventsRes.json();
+    for (const evt of eventsJson.events) {
+      assert.equal(evt.organizer?.email, undefined);
+    }
+
+    // Disallowed CORS preflight must be rejected
+    const badCors = await fetch(`${baseUrl}/api/events`, {
+      method: "OPTIONS",
+      headers: { Origin: "https://evil.example.com" },
+    });
+    assert.equal(badCors.status, 403);
+
+    // Allowed CORS origin must be echoed back
+    const goodCors = await fetch(`${baseUrl}/api/events`, {
+      method: "OPTIONS",
+      headers: { Origin: "http://localhost:5173" },
+    });
+    assert.equal(goodCors.status, 204);
+    assert.equal(
+      goodCors.headers.get("access-control-allow-origin"),
+      "http://localhost:5173"
+    );
+
+    // Reject weak registration passwords (< 8 chars)
+    const shortPass = await request("POST", "/api/auth/register", {
+      body: {
+        name: "Short Pass",
+        email: "short@example.com",
+        password: "short",
+      },
+    });
+    assert.equal(shortPass.status, 400);
+
+    // Rate limiter blocks brute-force auth bursts with 429
+    const { server: rlServer } = createApp({
+      jwtSecret: "rate-limit-test-secret",
+      authRateLimit: { windowMs: 60_000, maxRequests: 2 },
+    });
+    await new Promise((resolve) => rlServer.listen(0, "127.0.0.1", resolve));
+    const rlBase = `http://127.0.0.1:${rlServer.address().port}`;
+    try {
+      const a1 = await fetch(`${rlBase}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong" }),
+      });
+      const a2 = await fetch(`${rlBase}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong" }),
+      });
+      const a3 = await fetch(`${rlBase}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ identifier: "nobody@example.com", password: "wrong" }),
+      });
+      assert.equal(a1.status, 401);
+      assert.equal(a2.status, 401);
+      assert.equal(a3.status, 429);
+      assert.ok(a3.headers.get("retry-after"));
+    } finally {
+      await new Promise((resolve) => rlServer.close(resolve));
+    }
+
+    // Production mode must refuse missing/weak JWT_SECRET and missing MONGODB_URI
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevSecret = process.env.JWT_SECRET;
+    const prevMongoUri = process.env.MONGODB_URI;
+    try {
+      process.env.NODE_ENV = "production";
+      delete process.env.JWT_SECRET;
+      delete process.env.MONGODB_URI;
+      assert.throws(() => resolveJwtSecret(), /JWT_SECRET/);
+      assert.throws(() => resolveMongoUri(), /MONGODB_URI/);
+      assert.equal(
+        resolveMongoUri("mongodb+srv://user:pass@cluster.mongodb.net/eventhub"),
+        "mongodb+srv://user:pass@cluster.mongodb.net/eventhub"
+      );
+    } finally {
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
+      else process.env.NODE_ENV = prevNodeEnv;
+      if (prevSecret === undefined) delete process.env.JWT_SECRET;
+      else process.env.JWT_SECRET = prevSecret;
+      if (prevMongoUri === undefined) delete process.env.MONGODB_URI;
+      else process.env.MONGODB_URI = prevMongoUri;
+    }
   });
 });

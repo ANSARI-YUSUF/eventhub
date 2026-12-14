@@ -34,7 +34,7 @@ const requestJson = async (path, options = {}) => {
     });
   } catch {
     throw new Error(
-      "Cannot reach backend API. Ensure Node server is running on port 3000."
+      "Unable to reach the server. Please check your connection and try again."
     );
   }
 
@@ -156,9 +156,10 @@ export const createEventAdmin = async (eventInput) => {
       venue: eventInput.venue.trim(),
       category: eventInput.category,
       dateTime: new Date(eventInput.dateTime).toISOString(),
-      ticketPrice: Number(eventInput.ticketPrice) || 0,
-      seatsAvailable: Number(eventInput.seatsAvailable) || 0,
-      totalSeats: Number(eventInput.seatsAvailable) || 0,
+      ticketPrice:
+        eventInput.ticketPrice === "" ? 0 : Number(eventInput.ticketPrice),
+      seatsAvailable: Number(eventInput.seatsAvailable),
+      totalSeats: Number(eventInput.seatsAvailable),
       description: eventInput.description?.trim() || "",
       accent: eventInput.accent || "bg-black",
     }),
@@ -175,8 +176,8 @@ export const updateEventAdmin = async (eventId, updates) => {
       venue: updates.venue.trim(),
       category: updates.category,
       dateTime: new Date(updates.dateTime).toISOString(),
-      ticketPrice: Number(updates.ticketPrice) || 0,
-      seatsAvailable: Number(updates.seatsAvailable) || 0,
+      ticketPrice: updates.ticketPrice === "" ? 0 : Number(updates.ticketPrice),
+      seatsAvailable: Number(updates.seatsAvailable),
       description: updates.description?.trim() || "",
       accent: updates.accent || "bg-black",
     }),

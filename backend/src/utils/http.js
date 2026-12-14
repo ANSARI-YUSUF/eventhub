@@ -1,8 +1,27 @@
 const mongoose = require("mongoose");
 
+const MAX_JSON_BODY_BYTES = 64 * 1024;
+const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function sanitizeParsedValue(value) {
+  if (Array.isArray(value)) {
+    return value.map(sanitizeParsedValue);
+  }
+  if (value && typeof value === "object") {
+    const clean = {};
+    for (const key of Object.keys(value)) {
+      if (FORBIDDEN_KEYS.has(key)) continue;
+      clean[key] = sanitizeParsedValue(value[key]);
+    }
+    return clean;
+  }
+  return value;
+}
+
 function sendJson(res, statusCode, payload) {
   res.statusCode = statusCode;
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
   res.end(JSON.stringify(payload));
 }
 
@@ -10,10 +29,13 @@ function readJsonBody(req) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let settled = false;
 
     req.on("data", (chunk) => {
+      if (settled) return;
       size += chunk.length;
-      if (size > 1024 * 1024) {
+      if (size > MAX_JSON_BODY_BYTES) {
+        settled = true;
         reject(new Error("Request payload too large."));
         req.destroy();
         return;
@@ -22,6 +44,8 @@ function readJsonBody(req) {
     });
 
     req.on("end", () => {
+      if (settled) return;
+      settled = true;
       if (chunks.length === 0) {
         resolve({});
         return;
@@ -32,13 +56,23 @@ function readJsonBody(req) {
         return;
       }
       try {
-        resolve(JSON.parse(raw));
+        const parsed = JSON.parse(raw);
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          reject(new Error("Request body must be a JSON object."));
+          return;
+        }
+        resolve(sanitizeParsedValue(parsed));
       } catch {
         reject(new Error("Invalid JSON request body."));
       }
     });
 
-    req.on("error", () => reject(new Error("Failed to read request body.")));
+    req.on("error", () => {
+      if (!settled) {
+        settled = true;
+        reject(new Error("Failed to read request body."));
+      }
+    });
   });
 }
 
@@ -51,7 +85,7 @@ function validateObjectId(id, label, res) {
 }
 
 function escapeRegex(value) {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
 module.exports = {

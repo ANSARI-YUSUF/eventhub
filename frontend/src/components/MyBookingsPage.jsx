@@ -43,6 +43,9 @@ const OrganizerBookingsView = ({ user, onGoToMyEvents }) => {
           setSelectedEventId((prev) =>
             prev && fetched.some((e) => e.id === prev) ? prev : fetched[0].id
           );
+        } else {
+          setSelectedEventId("");
+          setEventBookings([]);
         }
       } catch (err) {
         if (active) setError(err.message || "Failed to load your events.");

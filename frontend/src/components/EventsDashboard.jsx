@@ -81,7 +81,10 @@ export const EventsDashboard = ({
         : null;
 
     const filtered = events.filter((evt) => {
-      if (selectedCategory !== "All" && evt.category !== selectedCategory) {
+      if (
+        selectedCategory !== "All" &&
+        String(evt.category || "").toLowerCase() !== selectedCategory.toLowerCase()
+      ) {
         return false;
       }
 

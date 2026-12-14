@@ -1,14 +1,66 @@
 const { createServer } = require("node:http");
 const mongoose = require("mongoose");
-const { DEFAULT_SECRET, verifyJwt } = require("./auth");
+const { resolveJwtSecret, verifyJwt } = require("./auth");
 const { User } = require("./models/User");
 const { Booking } = require("./models/Booking");
 const { sendJson } = require("./utils/http");
+const { createRateLimiter } = require("./utils/rateLimit");
 const { handleAuthRoute } = require("./routes/auth");
 const { handleEventRoute } = require("./routes/events");
 const { handleBookingRoute } = require("./routes/bookings");
 
-function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
+const DEFAULT_DEV_ORIGINS = [
+  "http://localhost:5173",
+  "http://127.0.0.1:5173",
+];
+
+function parseAllowedOrigins(corsOrigins) {
+  if (Array.isArray(corsOrigins)) {
+    return corsOrigins.map((o) => o.trim()).filter(Boolean);
+  }
+  const raw = corsOrigins ?? process.env.CORS_ORIGINS;
+  if (typeof raw === "string") {
+    return raw
+      .split(",")
+      .map((o) => o.trim())
+      .filter(Boolean);
+  }
+  return process.env.NODE_ENV === "production" ? [] : DEFAULT_DEV_ORIGINS;
+}
+
+function applySecurityHeaders(req, res) {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.setHeader(
+    "Permissions-Policy",
+    "geolocation=(), microphone=(), camera=()"
+  );
+  res.setHeader("Cross-Origin-Resource-Policy", "same-site");
+
+  const isHttps =
+    req.socket?.encrypted ||
+    req.headers["x-forwarded-proto"] === "https" ||
+    process.env.NODE_ENV === "production";
+  if (isHttps) {
+    res.setHeader(
+      "Strict-Transport-Security",
+      "max-age=31536000; includeSubDomains"
+    );
+  }
+}
+
+function createApp({
+  jwtSecret,
+  corsOrigins,
+  authRateLimit = { windowMs: 15 * 60 * 1000, maxRequests: 30 },
+  apiRateLimit = { windowMs: 60 * 1000, maxRequests: 240 },
+} = {}) {
+  const signingSecret = resolveJwtSecret(jwtSecret);
+  const allowedOrigins = parseAllowedOrigins(corsOrigins);
+  const checkAuthLimit = createRateLimiter(authRateLimit);
+  const checkApiLimit = createRateLimiter(apiRateLimit);
+
   async function authenticate(req, res) {
     const authHeader = req.headers.authorization || "";
     if (!authHeader.startsWith("Bearer ")) {
@@ -19,8 +71,13 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
     }
 
     const token = authHeader.slice(7).trim();
+    if (!token || token.length > 4096) {
+      sendJson(res, 401, { message: "Invalid authentication token." });
+      return null;
+    }
+
     try {
-      const payload = verifyJwt(token, jwtSecret);
+      const payload = verifyJwt(token, signingSecret);
       if (!mongoose.Types.ObjectId.isValid(payload.sub)) {
         sendJson(res, 401, { message: "Invalid authentication token." });
         return null;
@@ -31,8 +88,8 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
         return null;
       }
       return user;
-    } catch (err) {
-      sendJson(res, 401, { message: err.message || "Invalid or expired token." });
+    } catch {
+      sendJson(res, 401, { message: "Invalid or expired token." });
       return null;
     }
   }
@@ -48,24 +105,50 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
   }
 
   async function handler(req, res) {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader(
-      "Access-Control-Allow-Methods",
-      "GET, POST, PUT, DELETE, OPTIONS"
-    );
-    res.setHeader(
-      "Access-Control-Allow-Headers",
-      "Content-Type, Authorization"
-    );
+    applySecurityHeaders(req, res);
+
+    const requestOrigin = req.headers.origin;
+    if (requestOrigin && allowedOrigins.includes(requestOrigin)) {
+      res.setHeader("Access-Control-Allow-Origin", requestOrigin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader(
+        "Access-Control-Allow-Methods",
+        "GET, POST, PUT, DELETE, OPTIONS"
+      );
+      res.setHeader(
+        "Access-Control-Allow-Headers",
+        "Content-Type, Authorization"
+      );
+    }
 
     if (req.method === "OPTIONS") {
+      if (requestOrigin && !allowedOrigins.includes(requestOrigin)) {
+        res.statusCode = 403;
+        res.end();
+        return;
+      }
       res.statusCode = 204;
       res.end();
       return;
     }
 
-    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    let url;
+    try {
+      url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    } catch {
+      sendJson(res, 400, { message: "Malformed request URL." });
+      return;
+    }
     const pathname = url.pathname.replace(/\/+$/, "") || "/";
+
+    const generalCheck = checkApiLimit(req, "api");
+    if (!generalCheck.allowed) {
+      res.setHeader("Retry-After", String(generalCheck.retryAfterSec));
+      sendJson(res, 429, {
+        message: "Too many requests. Please slow down and try again shortly.",
+      });
+      return;
+    }
 
     try {
       if (req.method === "GET" && pathname === "/") {
@@ -79,9 +162,24 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
       }
 
       if (pathname.startsWith("/api/auth")) {
+        if (
+          req.method === "POST" &&
+          (pathname === "/api/auth/login" || pathname === "/api/auth/register")
+        ) {
+          const authCheck = checkAuthLimit(req, pathname);
+          if (!authCheck.allowed) {
+            res.setHeader("Retry-After", String(authCheck.retryAfterSec));
+            sendJson(res, 429, {
+              message:
+                "Too many authentication attempts. Please try again later.",
+            });
+            return;
+          }
+        }
+
         const handled = await handleAuthRoute(req, res, pathname, {
           authenticate,
-          jwtSecret,
+          jwtSecret: signingSecret,
         });
         if (handled) return;
       }
@@ -94,9 +192,7 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
         const currentUser = await authenticate(req, res);
         if (!currentUser) return;
 
-        if (
-          await handleBookingRoute(req, res, pathname, currentUser)
-        ) {
+        if (await handleBookingRoute(req, res, pathname, currentUser)) {
           return;
         }
 
@@ -141,12 +237,26 @@ function createApp({ jwtSecret = DEFAULT_SECRET } = {}) {
         });
         return;
       }
-      const status =
+      const isClientError =
         err.message === "Invalid JSON request body." ||
-        err.name === "ValidationError"
+        err.message === "Request body must be a JSON object." ||
+        err.message === "Request payload too large." ||
+        err.name === "ValidationError";
+      const status =
+        err.message === "Request payload too large."
+          ? 413
+          : isClientError
           ? 400
           : 500;
-      sendJson(res, status, { message: err.message || "Internal server error." });
+      if (status === 500) {
+        console.error("Unhandled request error:", err);
+      }
+      sendJson(res, status, {
+        message:
+          status === 500
+            ? "Internal server error."
+            : err.message || "Bad request.",
+      });
     }
   }
 

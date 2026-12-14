@@ -12,7 +12,8 @@ async function handleBookingRoute(req, res, pathname, currentUser) {
     if (
       typeof tickets !== "number" ||
       !Number.isInteger(tickets) ||
-      tickets < 1
+      tickets < 1 ||
+      tickets > 10_000
     ) {
       sendJson(res, 400, {
         message: "tickets must be a whole number of at least 1.",
@@ -29,7 +30,7 @@ async function handleBookingRoute(req, res, pathname, currentUser) {
       },
       { $inc: { seatsAvailable: -tickets } },
       { returnDocument: "after" }
-    ).populate("organizerId", "name email role");
+    ).populate("organizerId", "name role");
 
     if (!updatedEvent) {
       const existing = await Event.findById(eventId);
@@ -136,7 +137,7 @@ async function handleBookingRoute(req, res, pathname, currentUser) {
       booking.eventId,
       { $inc: { seatsAvailable: booking.tickets } },
       { returnDocument: "after" }
-    ).populate("organizerId", "name email role");
+    ).populate("organizerId", "name role");
 
     sendJson(res, 200, {
       booking: {

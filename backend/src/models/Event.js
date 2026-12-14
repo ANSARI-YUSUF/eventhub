@@ -7,7 +7,6 @@ const serializeEvent = (doc, ret) => {
     ret.organizer = {
       id: orgObjId.toString(),
       name: ret.organizerId.name,
-      email: ret.organizerId.email,
       role: ret.organizerId.role,
     };
     ret.organizerId = orgObjId.toString();

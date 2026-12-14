@@ -45,8 +45,8 @@ export const AuthView = ({
         setError("Please enter a valid email address.");
         return;
       }
-      if (password.length < 6) {
-        setError("Password must be at least 6 characters.");
+      if (password.length < 8 || password.length > 128) {
+        setError("Password must be between 8 and 128 characters.");
         return;
       }
       if (password !== confirmPassword) {
@@ -178,7 +178,7 @@ export const AuthView = ({
                 type={showPassword ? "text" : "password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder={isRegister ? "At least 6 characters" : "Enter your password"}
+                placeholder={isRegister ? "At least 8 characters" : "Enter your password"}
                 autoComplete={isRegister ? "new-password" : "current-password"}
                 className="w-full rounded-xl border border-zinc-300 bg-white py-2.5 pl-10 pr-10 text-sm text-zinc-900 outline-none transition focus:border-zinc-900 focus:ring-4 focus:ring-zinc-900/10"
                 required

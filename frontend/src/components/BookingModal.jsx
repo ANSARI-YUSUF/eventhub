@@ -7,27 +7,52 @@ import {
 } from "../utils/eventUtils";
 
 export const BookingModal = ({ event, onClose, onConfirm }) => {
-  const [tickets, setTickets] = useState(1);
+  const [ticketInput, setTicketInput] = useState("1");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   if (!event) return null;
 
   const maxSeats = Math.max(1, event.seatsAvailable);
+  const parsedTickets = Number(ticketInput);
+  const tickets =
+    ticketInput !== "" && Number.isInteger(parsedTickets)
+      ? Math.max(1, Math.min(maxSeats, parsedTickets))
+      : 1;
   const totalCost = tickets * Number(event.ticketPrice || 0);
 
-  const updateTickets = (next) => {
+  const clampAndSet = (next) => {
     const whole = Math.floor(Number(next) || 1);
     const clamped = Math.max(1, Math.min(maxSeats, whole));
-    setTickets(clamped);
+    setTicketInput(String(clamped));
+  };
+
+  const handleInputChange = (raw) => {
+    setError("");
+    if (raw === "") {
+      setTicketInput("");
+      return;
+    }
+    const digitsOnly = raw.replace(/[^\d]/g, "");
+    setTicketInput(digitsOnly);
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    const count = Number(ticketInput);
+    if (ticketInput === "" || !Number.isInteger(count) || count < 1) {
+      setError("Please enter at least 1 ticket.");
+      return;
+    }
+    if (count > maxSeats) {
+      setError(`Only ${maxSeats} seat(s) available.`);
+      return;
+    }
+
     setError("");
     setSubmitting(true);
     try {
-      await onConfirm(event.id, tickets);
+      await onConfirm(event.id, count);
     } catch (err) {
       setError(err.message || "Could not complete booking.");
       setSubmitting(false);
@@ -99,7 +124,7 @@ export const BookingModal = ({ event, onClose, onConfirm }) => {
             <div className="flex items-center gap-3">
               <button
                 type="button"
-                onClick={() => updateTickets(tickets - 1)}
+                onClick={() => clampAndSet(tickets - 1)}
                 disabled={tickets <= 1}
                 className="flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-300 bg-white text-zinc-900 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Decrease tickets"
@@ -112,13 +137,14 @@ export const BookingModal = ({ event, onClose, onConfirm }) => {
                 min={1}
                 max={maxSeats}
                 step={1}
-                value={tickets}
-                onChange={(e) => updateTickets(e.target.value)}
+                value={ticketInput}
+                onChange={(e) => handleInputChange(e.target.value)}
+                onBlur={() => clampAndSet(ticketInput === "" ? 1 : ticketInput)}
                 className="h-11 flex-1 rounded-xl border border-zinc-300 text-center text-base font-bold text-zinc-900 outline-none focus:border-zinc-900 focus:ring-4 focus:ring-zinc-900/10"
               />
               <button
                 type="button"
-                onClick={() => updateTickets(tickets + 1)}
+                onClick={() => clampAndSet(tickets + 1)}
                 disabled={tickets >= maxSeats}
                 className="flex h-11 w-11 items-center justify-center rounded-xl border border-zinc-300 bg-white text-zinc-900 transition hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Increase tickets"

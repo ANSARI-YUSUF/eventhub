@@ -2,9 +2,24 @@ const mongoose = require("mongoose");
 const { hashPassword } = require("./auth");
 const { User } = require("./models/User");
 const { Event } = require("./models/Event");
+const { Booking } = require("./models/Booking");
 
-const DEFAULT_MONGODB_URI =
-  process.env.MONGODB_URI || "mongodb://127.0.0.1:27017/eventhub";
+const LOCAL_FALLBACK_URI = "mongodb://127.0.0.1:27017/eventhub";
+const DEFAULT_MONGODB_URI = process.env.MONGODB_URI || LOCAL_FALLBACK_URI;
+
+function resolveMongoUri(overrideUri) {
+  if (overrideUri) return overrideUri;
+  const envUri = process.env.MONGODB_URI;
+  if (process.env.NODE_ENV === "production") {
+    if (!envUri || !/^mongodb(\+srv)?:\/\//i.test(envUri)) {
+      throw new Error(
+        "FATAL: In production, MONGODB_URI must be set to your MongoDB Atlas connection string."
+      );
+    }
+    return envUri;
+  }
+  return envUri || LOCAL_FALLBACK_URI;
+}
 
 const daysFromNow = (days, hour = 18) => {
   const date = new Date();
@@ -15,12 +30,15 @@ const daysFromNow = (days, hour = 18) => {
 
 const hoursFromNow = (hours) => new Date(Date.now() + hours * 60 * 60 * 1000);
 
-const connectDb = async (uri = DEFAULT_MONGODB_URI) => {
+const connectDb = async (uri) => {
   if (mongoose.connection.readyState === 1) {
     return mongoose.connection;
   }
-  await mongoose.connect(uri);
-  await Promise.all([User.init(), Event.init()]);
+  const targetUri = resolveMongoUri(uri);
+  await mongoose.connect(targetUri, {
+    serverSelectionTimeoutMS: 10_000,
+  });
+  await Promise.all([User.init(), Event.init(), Booking.init()]);
   return mongoose.connection;
 };
 
@@ -43,32 +61,58 @@ const ensureSeedUser = async ({ name, username, email, password, role }) => {
 };
 
 const seedDatabase = async () => {
+  const isProd = process.env.NODE_ENV === "production";
+
   // Normalize any legacy "user" role documents to "customer"
   await User.updateMany({ role: "user" }, { $set: { role: "customer" } });
 
-  // Ensure built-in admin account (username: "admin", password: "admin") exists in DB
+  // Provision initial admin without overwriting an already-configured password
   const existingAdmin = await User.findOne({
     $or: [{ username: "admin" }, { email: "admin@eventhub.com" }],
   });
   if (existingAdmin) {
-    await User.updateOne(
-      { _id: existingAdmin._id },
-      {
-        $set: {
-          username: "admin",
-          role: "admin",
-          passwordHash: hashPassword("admin"),
-        },
-      }
-    );
+    if (
+      existingAdmin.username !== "admin" ||
+      existingAdmin.role !== "admin"
+    ) {
+      await User.updateOne(
+        { _id: existingAdmin._id },
+        { $set: { username: "admin", role: "admin" } }
+      );
+    }
   } else {
-    await User.create({
-      name: "System Admin",
-      username: "admin",
-      email: "admin@eventhub.com",
-      passwordHash: hashPassword("admin"),
-      role: "admin",
-    });
+    const initialAdminPassword = isProd
+      ? process.env.ADMIN_INITIAL_PASSWORD
+      : process.env.ADMIN_INITIAL_PASSWORD || "admin";
+
+    if (isProd) {
+      if (!initialAdminPassword || initialAdminPassword.length < 12) {
+        console.warn(
+          "No admin account exists yet. Set ADMIN_INITIAL_PASSWORD (>= 12 chars) to provision one."
+        );
+      } else {
+        await User.create({
+          name: "System Admin",
+          username: "admin",
+          email: "admin@eventhub.com",
+          passwordHash: hashPassword(initialAdminPassword),
+          role: "admin",
+        });
+      }
+    } else {
+      await User.create({
+        name: "System Admin",
+        username: "admin",
+        email: "admin@eventhub.com",
+        passwordHash: hashPassword(initialAdminPassword),
+        role: "admin",
+      });
+    }
+  }
+
+  // Never seed demo user accounts or sample events in production unless explicitly requested
+  if (isProd && process.env.SEED_DEMO_DATA !== "true") {
+    return;
   }
 
   await ensureSeedUser({
@@ -208,6 +252,7 @@ const seedDatabase = async () => {
 
 module.exports = {
   DEFAULT_MONGODB_URI,
+  resolveMongoUri,
   connectDb,
   disconnectDb,
   seedDatabase,

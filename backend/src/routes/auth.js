@@ -14,24 +14,31 @@ function issueToken(user, jwtSecret) {
 async function handleAuthRoute(req, res, pathname, { authenticate, jwtSecret }) {
   if (req.method === "POST" && pathname === "/api/auth/register") {
     const body = await readJsonBody(req);
-    const name = String(body.name || "").trim();
-    const email = String(body.email || "").trim().toLowerCase();
-    const password = String(body.password || "");
+    const name = typeof body.name === "string" ? body.name.trim() : "";
+    const email =
+      typeof body.email === "string" ? body.email.trim().toLowerCase() : "";
+    const password = typeof body.password === "string" ? body.password : "";
     const role =
       body.role === undefined
         ? "customer"
-        : String(body.role).trim().toLowerCase();
+        : typeof body.role === "string"
+        ? body.role.trim().toLowerCase()
+        : "";
 
-    if (name.length < 2) {
-      sendJson(res, 400, { message: "Name must be at least 2 characters." });
+    if (name.length < 2 || name.length > 100) {
+      sendJson(res, 400, {
+        message: "Name must be between 2 and 100 characters.",
+      });
       return true;
     }
-    if (!EMAIL_PATTERN.test(email)) {
+    if (!EMAIL_PATTERN.test(email) || email.length > 254) {
       sendJson(res, 400, { message: "Valid email address is required." });
       return true;
     }
-    if (password.length < 6) {
-      sendJson(res, 400, { message: "Password must be at least 6 characters." });
+    if (password.length < 8 || password.length > 128) {
+      sendJson(res, 400, {
+        message: "Password must be between 8 and 128 characters.",
+      });
       return true;
     }
     if (!REGISTERABLE_ROLES.includes(role)) {
@@ -61,14 +68,17 @@ async function handleAuthRoute(req, res, pathname, { authenticate, jwtSecret }) 
 
   if (req.method === "POST" && pathname === "/api/auth/login") {
     const body = await readJsonBody(req);
-    const identifier = String(
-      body.identifier || body.username || body.email || ""
-    )
-      .trim()
-      .toLowerCase();
-    const password = String(body.password || "");
+    const rawId = body.identifier ?? body.username ?? body.email;
+    const identifier =
+      typeof rawId === "string" ? rawId.trim().toLowerCase() : "";
+    const password = typeof body.password === "string" ? body.password : "";
 
-    if (!identifier || !password) {
+    if (
+      !identifier ||
+      !password ||
+      identifier.length > 254 ||
+      password.length > 128
+    ) {
       sendJson(res, 400, { message: "Username/email and password are required." });
       return true;
     }

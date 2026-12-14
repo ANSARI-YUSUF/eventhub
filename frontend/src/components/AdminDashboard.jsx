@@ -40,6 +40,7 @@ export const AdminDashboard = ({
   onDeleteEvent,
   onAddSeats,
   onOpenLogin,
+  onBackHome,
 }) => {
   const [formOpen, setFormOpen] = useState(false);
   const [editingId, setEditingId] = useState(null);
@@ -109,29 +110,33 @@ export const AdminDashboard = ({
             Organizer or Admin Access Required
           </h1>
           <p className="mt-2 text-sm text-zinc-600">
-            Please sign in as an Event Organizer or Admin to create, update, or
-            delete events and add seats.
+            {user
+              ? "Your current account is a Customer account. Sign in as an Event Organizer or Admin to manage events and seats."
+              : "Please sign in as an Event Organizer or Admin to create, update, or delete events and add seats."}
           </p>
           <button
             type="button"
-            onClick={onOpenLogin}
+            onClick={user ? onBackHome : onOpenLogin}
             className="mt-6 rounded-xl bg-rose-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-rose-700"
           >
-            Go to Login
+            {user ? "Back to Events" : "Go to Login"}
           </button>
         </div>
       </div>
     );
   }
 
-  const canManage = (event) =>
-    isAdmin ||
-    (isOrganizer &&
-      (event.organizerId === user.id ||
-        event.organizer?.id === user.id ||
-        (event.organizerName &&
-          user.name &&
-          event.organizerName.toLowerCase() === user.name.trim().toLowerCase())));
+  const canManage = (event) => {
+    if (isAdmin) return true;
+    if (!isOrganizer) return false;
+    const ownerId = event.organizerId || event.organizer?.id;
+    if (ownerId) return ownerId === user.id;
+    return Boolean(
+      event.organizerName &&
+        user.name &&
+        event.organizerName.toLowerCase() === user.name.trim().toLowerCase()
+    );
+  };
 
   const sourceEvents = myEvents ?? events;
   const displayedEvents = isOrganizer
@@ -171,8 +176,18 @@ export const AdminDashboard = ({
       setFormError("Please select a valid date and time.");
       return;
     }
-    if (Number(formState.seatsAvailable) < 0) {
-      setFormError("Seats available must be 0 or greater.");
+    const priceNum = Number(formState.ticketPrice);
+    const seatsNum = Number(formState.seatsAvailable);
+    if (formState.ticketPrice === "" || Number.isNaN(priceNum) || priceNum < 0) {
+      setFormError("Ticket price must be 0 or greater.");
+      return;
+    }
+    if (
+      formState.seatsAvailable === "" ||
+      !Number.isInteger(seatsNum) ||
+      seatsNum < 0
+    ) {
+      setFormError("Seats available must be a whole number of 0 or greater.");
       return;
     }
 
@@ -195,10 +210,19 @@ export const AdminDashboard = ({
   };
 
   const handleAddSeatsSubmit = async (eventId) => {
-    const amount = Number(seatInputs[eventId] ?? 10);
-    if (!Number.isInteger(amount) || amount < 1) return;
+    const raw = seatInputs[eventId];
+    const amount = raw === undefined || String(raw).trim() === "" ? 10 : Number(raw);
+    if (!Number.isInteger(amount) || amount < 1) {
+      setFetchError("Enter a whole number of at least 1 seat to add.");
+      return;
+    }
+    setFetchError("");
     await onAddSeats(eventId, amount);
-    setSeatInputs((prev) => ({ ...prev, [eventId]: "" }));
+    setSeatInputs((prev) => {
+      const next = { ...prev };
+      delete next[eventId];
+      return next;
+    });
     await loadManagedEvents();
   };
 
@@ -539,6 +563,10 @@ export const AdminDashboard = ({
                                 onClick={async () => {
                                   await onDeleteEvent(event.id);
                                   setConfirmDeleteId("");
+                                  if (editingId === event.id) {
+                                    setFormOpen(false);
+                                    setEditingId(null);
+                                  }
                                   setMyEvents((prev) =>
                                     prev ? prev.filter((e) => e.id !== event.id) : prev
                                   );
