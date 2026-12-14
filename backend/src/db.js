@@ -6,6 +6,7 @@ const { Booking } = require("./models/Booking");
 
 const LOCAL_FALLBACK_URI = "mongodb://127.0.0.1:27017/eventhub";
 const DEFAULT_MONGODB_URI = process.env.MONGODB_URI || LOCAL_FALLBACK_URI;
+let pendingConnectPromise = null;
 
 function resolveMongoUri(overrideUri) {
   if (overrideUri) return overrideUri;
@@ -34,15 +35,27 @@ const connectDb = async (uri) => {
   if (mongoose.connection.readyState === 1) {
     return mongoose.connection;
   }
+  if (pendingConnectPromise) {
+    return pendingConnectPromise;
+  }
   const targetUri = resolveMongoUri(uri);
-  await mongoose.connect(targetUri, {
-    serverSelectionTimeoutMS: 10_000,
-  });
-  await Promise.all([User.init(), Event.init(), Booking.init()]);
-  return mongoose.connection;
+  pendingConnectPromise = (async () => {
+    try {
+      await mongoose.connect(targetUri, {
+        serverSelectionTimeoutMS: 10_000,
+      });
+      await Promise.all([User.init(), Event.init(), Booking.init()]);
+      return mongoose.connection;
+    } catch (err) {
+      pendingConnectPromise = null;
+      throw err;
+    }
+  })();
+  return pendingConnectPromise;
 };
 
 const disconnectDb = async () => {
+  pendingConnectPromise = null;
   if (mongoose.connection.readyState !== 0) {
     await mongoose.disconnect();
   }

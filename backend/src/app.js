@@ -15,17 +15,32 @@ const DEFAULT_DEV_ORIGINS = [
 ];
 
 function parseAllowedOrigins(corsOrigins) {
+  const vercelOrigins = [
+    process.env.VERCEL_URL,
+    process.env.VERCEL_BRANCH_URL,
+    process.env.VERCEL_PROJECT_PRODUCTION_URL,
+  ]
+    .filter(Boolean)
+    .map((host) => `https://${host.trim()}`);
+
   if (Array.isArray(corsOrigins)) {
-    return corsOrigins.map((o) => o.trim()).filter(Boolean);
+    return [...new Set([...corsOrigins.map((o) => o.trim()).filter(Boolean), ...vercelOrigins])];
   }
   const raw = corsOrigins ?? process.env.CORS_ORIGINS;
   if (typeof raw === "string") {
-    return raw
-      .split(",")
-      .map((o) => o.trim())
-      .filter(Boolean);
+    return [
+      ...new Set([
+        ...raw
+          .split(",")
+          .map((o) => o.trim())
+          .filter(Boolean),
+        ...vercelOrigins,
+      ]),
+    ];
   }
-  return process.env.NODE_ENV === "production" ? [] : DEFAULT_DEV_ORIGINS;
+  return process.env.NODE_ENV === "production"
+    ? vercelOrigins
+    : [...DEFAULT_DEV_ORIGINS, ...vercelOrigins];
 }
 
 function applySecurityHeaders(req, res) {
